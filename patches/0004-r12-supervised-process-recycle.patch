@@ -1,0 +1,101 @@
+From 90e38c25abfb65fef40a0a33bcebb9ec3a8beacf Mon Sep 17 00:00:00 2001
+From: rm-netsu <netsu.code@gmail.com>
+Date: Tue, 25 Aug 2026 23:58:16 +0300
+Subject: [PATCH 4/6] r12: supervised process recycling after each prompt
+
+After a complete r11 cleanup the second MiniMax H3 sampler still ran
+at 116.61 s/it versus 14.90 s/it on the first run; the remaining
+degradation belongs to the process's HIP/WDDM context and cannot be
+reset through PyTorch's public cache APIs.  r12 makes ComfyUI exit
+with a private restart status after each completed prompt; the
+rx6700xt-h3 launcher supervises the process and starts a fresh one on
+the same address and port, keeping outputs, models, and the Triton
+cache in place.
+
+- comfy/cli_args.py: --restart-process-after-prompt.
+- main.py: PROCESS_RESTART_EXIT_CODE (75), a restart event, a short
+  grace window for websocket delivery, thread-safe event-loop
+  shutdown, and SystemExit(75) after cleanup; the ordered free-memory
+  flush is skipped when a restart will replace the process anyway.
+
+See overlay/rx6700xt-h3/R12-PROCESS-RECYCLE.md in this layer.
+Original monorepo commit: 6cc7527 (rm-netsu)
+---
+ comfy/cli_args.py |  1 +
+ main.py           | 27 ++++++++++++++++++++++++++-
+ 2 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/comfy/cli_args.py b/comfy/cli_args.py
+index 6ba3ad3b..331bbfab 100644
+--- a/comfy/cli_args.py
++++ b/comfy/cli_args.py
+@@ -202,6 +202,7 @@ parser.add_argument("--debug-hang", action="store_true", help="Enable stack trac
+ parser.add_argument("--disable-pinned-memory", action="store_true", help="Disable pinned memory use.")
+ parser.add_argument("--pinned-memory-limit", type=float, default=None, metavar="GB", help="Limit pinned host memory to the specified number of GB.")
+ parser.add_argument("--free-memory-after-prompt", action="store_true", help="Unload models, clear the execution cache, and release unused device memory after each prompt.")
++parser.add_argument("--restart-process-after-prompt", action="store_true", help="Exit with the supervised-restart status after each completed prompt so the next prompt uses a fresh accelerator process.")
+ 
+ parser.add_argument("--mmap-torch-files", action="store_true", help="Use mmap when loading ckpt/pt files.")
+ parser.add_argument("--disable-mmap", action="store_true", help="Don't use mmap when loading safetensors.")
+diff --git a/main.py b/main.py
+index ef582c3d..80d1a96c 100644
+--- a/main.py
++++ b/main.py
+@@ -259,6 +259,9 @@ import hook_breaker_ac10a0
+ import comfy.memory_management
+ import comfy.model_patcher
+ 
++PROCESS_RESTART_EXIT_CODE = 75
++PROCESS_RESTART_REQUESTED = threading.Event()
++
+ 
+ def dynamic_vram_supported():
+     if comfy.model_management.is_nvidia():
+@@ -378,7 +381,12 @@ def prompt_worker(q, server_instance):
+             timeout = max(gc_collect_interval - (current_time - last_gc_collect), 0.0)
+ 
+         queue_item = q.get(timeout=timeout)
+-        free_memory_after_prompt = queue_item is not None and args.free_memory_after_prompt
++        restart_process_after_prompt = queue_item is not None and args.restart_process_after_prompt
++        free_memory_after_prompt = (
++            queue_item is not None
++            and args.free_memory_after_prompt
++            and not restart_process_after_prompt
++        )
+         if queue_item is not None:
+             item, item_id = queue_item
+             execution_start_time = time.perf_counter()
+@@ -461,6 +469,17 @@ def prompt_worker(q, server_instance):
+                     asset_seeder.enqueue_enrich(roots=("output",), compute_hashes=args.enable_asset_hashing)
+                 asset_seeder.resume()
+ 
++        if restart_process_after_prompt:
++            logging.info(
++                "Prompt complete. Restarting the supervised ComfyUI process to reset the HIP/WDDM context."
++            )
++            # Give the websocket sender a short window to deliver the completed
++            # status before the listening socket is recycled by the supervisor.
++            time.sleep(0.75)
++            PROCESS_RESTART_REQUESTED.set()
++            server_instance.loop.call_soon_threadsafe(server_instance.loop.stop)
++            return
++
+ 
+ async def run(server_instance, address='', port=8188, verbose=True, call_on_start=None):
+     addresses = []
+@@ -626,6 +645,12 @@ if __name__ == "__main__":
+         event_loop.run_until_complete(x)
+     except KeyboardInterrupt:
+         logging.info("\nStopped server")
++    except RuntimeError as err:
++        if not PROCESS_RESTART_REQUESTED.is_set() or "Event loop stopped before Future completed" not in str(err):
++            raise
+     finally:
+         asset_seeder.shutdown()
+         cleanup_temp()
++    if PROCESS_RESTART_REQUESTED.is_set():
++        logging.info("Stopped server for supervised process restart")
++        raise SystemExit(PROCESS_RESTART_EXIT_CODE)
+-- 
+2.47.3
+

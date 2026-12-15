@@ -1,0 +1,6 @@
+patches/0001-rocm-rdna-compat-core.patch
+patches/0002-pinned-memory-limit.patch
+patches/0003-r11-post-prompt-cleanup.patch
+patches/0004-r12-supervised-process-recycle.patch
+patches/0005-r13-durable-queue.patch
+patches/0006-fork-readme-and-ignore-rules.patch

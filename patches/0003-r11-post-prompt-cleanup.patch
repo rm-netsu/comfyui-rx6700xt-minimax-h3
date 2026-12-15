@@ -1,0 +1,119 @@
+From 24605c6440173fe47d1af5a321a8893b4347d217 Mon Sep 17 00:00:00 2001
+From: rm-netsu <netsu.code@gmail.com>
+Date: Tue, 25 Aug 2026 22:36:48 +0300
+Subject: [PATCH 3/6] r11: ordered DynamicVRAM cleanup after each prompt
+
+On Windows ROCm a completed DynamicVRAM prompt can leave AIMDO host
+staging buffers and pinned registrations alive after the standard
+model unload; the next sampler then spills into shared GPU memory and
+runs several times slower.  r11 adds --free-memory-after-prompt and a
+strict cleanup order: discard AIMDO stream/cast buffers, release
+staged host allocations and pinned registrations while every model is
+still discoverable, then unload models, clear the execution cache, and
+flush unused HIP allocator blocks.
+
+- comfy/cli_args.py: --free-memory-after-prompt.
+- comfy/model_management.py: release_dynamic_vram_host_memory()
+  returning released MiB and registered pinned MiB before/after;
+  a no-op unless AIMDO/DynamicVRAM is enabled.
+- main.py: drive the cleanup from the prompt worker's free-memory
+  path and log the released and registered amounts.
+
+Hardware validation showed r11 releases all tracked pinned memory but
+does not reset the degraded HIP/WDDM process state, so the launchers
+default to the r12 supervised recycle; keep r11 for diagnostics.
+See overlay/rx6700xt-h3/R11-MEMORY-CLEANUP.md in this layer.
+
+Original monorepo commit: 703cba6 (rm-netsu)
+---
+ comfy/cli_args.py         |  1 +
+ comfy/model_management.py | 23 +++++++++++++++++++++++
+ main.py                   | 19 ++++++++++++++++++-
+ 3 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/comfy/cli_args.py b/comfy/cli_args.py
+index 67e64d4e..6ba3ad3b 100644
+--- a/comfy/cli_args.py
++++ b/comfy/cli_args.py
+@@ -201,6 +201,7 @@ parser.add_argument("--debug-hang", action="store_true", help="Enable stack trac
+ 
+ parser.add_argument("--disable-pinned-memory", action="store_true", help="Disable pinned memory use.")
+ parser.add_argument("--pinned-memory-limit", type=float, default=None, metavar="GB", help="Limit pinned host memory to the specified number of GB.")
++parser.add_argument("--free-memory-after-prompt", action="store_true", help="Unload models, clear the execution cache, and release unused device memory after each prompt.")
+ 
+ parser.add_argument("--mmap-torch-files", action="store_true", help="Use mmap when loading ckpt/pt files.")
+ parser.add_argument("--disable-mmap", action="store_true", help="Don't use mmap when loading safetensors.")
+diff --git a/comfy/model_management.py b/comfy/model_management.py
+index b8b17cc0..b21ab2fc 100644
+--- a/comfy/model_management.py
++++ b/comfy/model_management.py
+@@ -2066,6 +2066,29 @@ def unload_all_models():
+     for device in get_all_torch_devices():
+         free_memory(1e30, device)
+ 
++def release_dynamic_vram_host_memory():
++    """Release AIMDO staging state while models are still discoverable.
++
++    ``unload_all_models`` removes models from ``current_loaded_models``.  The
++    dynamic pin eviction helpers use that list to find each model, so calling
++    them after an unload leaves committed host buffers and registrations alive
++    until every remaining Python reference is collected.  On Windows ROCm that
++    stale state can make a later sampler spill into shared memory and run much
++    slower than the first prompt.
++
++    Return the amount of staged host memory released and the registered pinned
++    byte counts before and after cleanup.  Non-DynamicVRAM configurations are a
++    no-op.
++    """
++    if not comfy.memory_management.aimdo_enabled:
++        return 0, 0, 0
++
++    registered_before = TOTAL_PINNED_MEMORY
++    reset_cast_buffers()
++    released = free_pins(1e32, evict_active=True)
++    registered_after = TOTAL_PINNED_MEMORY
++    return released, registered_before, registered_after
++
+ def unload_model_and_clones(model: ModelPatcher, unload_additional_models=True, all_devices=False):
+     'Unload only model and its clones - primarily for multigpu cloning purposes.'
+     initial_keep_loaded: list[LoadedModel] = current_loaded_models.copy()
+diff --git a/main.py b/main.py
+index fd00141d..ef582c3d 100644
+--- a/main.py
++++ b/main.py
+@@ -378,6 +378,7 @@ def prompt_worker(q, server_instance):
+             timeout = max(gc_collect_interval - (current_time - last_gc_collect), 0.0)
+ 
+         queue_item = q.get(timeout=timeout)
++        free_memory_after_prompt = queue_item is not None and args.free_memory_after_prompt
+         if queue_item is not None:
+             item, item_id = queue_item
+             execution_start_time = time.perf_counter()
+@@ -419,7 +420,23 @@ def prompt_worker(q, server_instance):
+                 register_output_files(paths, job_id=prompt_id)
+ 
+         flags = q.get_flags()
+-        free_memory = flags.get("free_memory", False)
++        free_memory = flags.get("free_memory", False) or free_memory_after_prompt
++
++        if free_memory_after_prompt:
++            logging.info("Releasing models and device memory after prompt.")
++
++        if free_memory and comfy.memory_management.aimdo_enabled:
++            try:
++                released, registered_before, registered_after = comfy.model_management.release_dynamic_vram_host_memory()
++                logging.info(
++                    "DynamicVRAM pre-unload cleanup released %.1f MiB of staged host memory; "
++                    "registered pinned memory %.1f -> %.1f MiB.",
++                    released / (1024 ** 2),
++                    registered_before / (1024 ** 2),
++                    registered_after / (1024 ** 2),
++                )
++            except Exception as err:
++                logging.warning("DynamicVRAM pre-unload cleanup failed: %s", err, exc_info=True)
+ 
+         if flags.get("unload_models", free_memory):
+             comfy.model_management.unload_all_models()
+-- 
+2.47.3
+
