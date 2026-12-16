@@ -18,8 +18,8 @@ EXPECTED = {
     "amd-torch-device-gfx1031": "2.12.0+rocm7.15.0a20260728",
     "rocm-sdk-devel": "7.15.0a20260728",
     "triton-windows": "3.7.0.post26",
-    "comfy-kitchen": "0.2.31",
-    "comfy-aimdo": "0.4.13",
+    "comfy-kitchen": "0.2.44",
+    "comfy-aimdo": "0.6.2",
 }
 PATCH_COMMIT = "78e9875550df441c17ed2a225deae90c4211a09f"
 

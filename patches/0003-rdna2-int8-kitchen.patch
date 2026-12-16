@@ -1,0 +1,118 @@
+From 246786c59838e28e5bdb93ec052c485aafa979bf Mon Sep 17 00:00:00 2001
+From: patientx <patient.x@gmail.com>
+Date: Sun, 29 Nov 2026 19:44:01 +0300
+Subject: [PATCH 3/8] quant: native INT8 GEMM support on RDNA2 via
+ comfy-kitchen backends
+
+PyTorch ROCm wheels ship hipBLASLt without INT8 Tensile kernels for RDNA2
+and older, so the eager comfy-kitchen backend's torch._int_mm fails there
+with HIPBLAS_STATUS_INVALID_VALUE. When a registered kitchen backend can
+run the INT8 linear GEMM natively (the patientx/comfy-kitchen RDNA2 HIP
+fork wheel, or the opt-in Triton backend), the device does support INT8
+compute and the W4A8/INT8 formats must not be disabled at load time.
+
+- comfy/quant_ops.py: int8_linear_available() and
+  int8_linear_needs_triton_opt_in() helpers (with ImportError stubs).
+- comfy/model_management.py: supports_int8_compute() consults the
+  kitchen registry on AMD RDNA2-and-older instead of unconditionally
+  advertising the broken eager path.
+- comfy/ops.py: when INT8 is disabled only because the Triton opt-in is
+  off, point at --enable-triton-backend instead of silently dequantizing.
+
+Adopted from patientx-cfz/comfyui-rocm master (merge 888fd75b4, 2026-11-29).
+---
+ comfy/model_management.py |  8 ++++++++
+ comfy/ops.py              | 12 ++++++++++++
+ comfy/quant_ops.py        | 27 +++++++++++++++++++++++++++
+ 3 files changed, 47 insertions(+)
+
+diff --git a/comfy/model_management.py b/comfy/model_management.py
+index f20a0e13..1208cecd 100644
+--- a/comfy/model_management.py
++++ b/comfy/model_management.py
+@@ -2203,6 +2203,14 @@ def supports_int8_compute(device=None):
+     if (device is not None and is_device_mps(device)) or mps_mode():
+         return False
+ 
++    # PyTorch ROCm wheels ship hipBLASLt without int8 Tensile kernels for RDNA2 and
++    # older, where the eager backend's _int_mm fails with HIPBLAS_STATUS_INVALID_VALUE.
++    # A native comfy_kitchen backend runs the same GEMM without hipBLASLt.
++    if is_amd():
++        arch = torch.cuda.get_device_properties(device).gcnArchName
++        if any((a in arch) for a in AMD_RDNA2_AND_OLDER_ARCH):
++            return comfy.quant_ops.int8_linear_available()
++
+     if is_intel_xpu():
+         return False
+ 
+diff --git a/comfy/ops.py b/comfy/ops.py
+index 435a05ce..a890a986 100644
+--- a/comfy/ops.py
++++ b/comfy/ops.py
+@@ -1998,6 +1998,18 @@ def pick_operations(weight_dtype, compute_dtype, load_device=None, disable_fast_
+         logging.info("Using mixed precision operations")
+         disabled = get_disabled_quant_formats(load_device)
+         logging.info("Native ops: {} {}".format(", ".join(QUANT_ALGOS.keys() - disabled), ", emulated ops: {}".format(", ".join(disabled)) if len(disabled) > 0 else ""))
++        # Only point at the flag where it can actually enable INT8. Triton has no CPU or
++        # MPS kernels, and supports_int8_compute() stays False for XPU whatever backend
++        # runs the GEMM, so the flag cannot help there either.
++        triton_hint = (quant_ops.int8_linear_needs_triton_opt_in()
++                       and not comfy.model_management.is_intel_xpu()
++                       and not comfy.model_management.cpu_mode()
++                       and not comfy.model_management.mps_mode())
++        if load_device is not None:
++            triton_hint = triton_hint and not comfy.model_management.is_device_cpu(load_device) \
++                and not comfy.model_management.is_device_mps(load_device)
++        if "int8_tensorwise" in disabled and triton_hint:
++            logging.warning("This device has no native INT8 matmul, so INT8 weights dequantize. Start ComfyUI with --enable-triton-backend to use the comfy-kitchen Triton INT8 GEMM.")
+         return mixed_precision_ops(model_config.quant_config, compute_dtype, disabled=disabled)
+ 
+     fp8_compute = comfy.model_management.supports_fp8_compute(load_device)
+diff --git a/comfy/quant_ops.py b/comfy/quant_ops.py
+index d9b38c5f..e34a6b0f 100644
+--- a/comfy/quant_ops.py
++++ b/comfy/quant_ops.py
+@@ -41,6 +41,27 @@ try:
+         ck.registry.disable("triton")
+     for k, v in ck.list_backends().items():
+         logging.info(f"Found comfy_kitchen backend {k}: {v}")
++
++    def int8_linear_available():
++        """Whether a registered backend runs the INT8 linear GEMM without torch._int_mm.
++
++        The eager backend needs torch._int_mm, which hipBLASLt does not implement for
++        every device. A native backend (Triton) runs the same GEMM without it, so the
++        device is still capable of INT8 compute.
++        """
++        try:
++            return ck.registry.get_capable_backend("int8_linear") != "eager"
++        except ck.exceptions.NoCapableBackendError:
++            return False
++
++    def int8_linear_needs_triton_opt_in():
++        """Whether the INT8 GEMM exists but is unavailable because the opt-in flag is off.
++
++        Lets the caller point at --enable-triton-backend instead of silently dequantizing.
++        """
++        if args.disable_triton_backend or ck.registry.is_available("triton"):
++            return False
++        return ck.list_backends().get("triton", {}).get("available", False)
+ except ImportError as e:
+     logging.error(f"Failed to import comfy_kitchen, Error: {e}, fp8 and fp4 support will not be available.")
+     _CK_AVAILABLE = False
+@@ -69,6 +90,12 @@ except ImportError as e:
+     def get_layout_class(name):
+         return None
+ 
++    def int8_linear_available():
++        return False
++
++    def int8_linear_needs_triton_opt_in():
++        return False
++
+ _CK_MXFP8_AVAILABLE = False
+ if _CK_AVAILABLE:
+     try:
+-- 
+2.47.3
+

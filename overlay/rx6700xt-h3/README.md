@@ -19,14 +19,19 @@ enabled without hardware benchmarking.
 
 ## Pinned components
 
-- ComfyUI `0.33.0`, based on `patientx-cfz/comfyui-rocm` commit
-  `066420efbe1c689a8bd9158cfe3976c8f7e06156`.
+- ComfyUI `0.49.1` from upstream `comfyanonymous/ComfyUI` (tag
+  `v0.49.1`, commit `0df3a9ad36e5b8edd36cda568a3a2475a9b3f7fd`), plus this
+  layer's patch series; the former AMD/ROCm base
+  `patientx-cfz/comfyui-rocm@066420e` is carried as patches 0001-0003.
 - Python `3.12.9`, verified by SHA-256 and Python Software Foundation signature.
 - PyTorch `2.12.0+rocm7.15.0a20260728` and ROCm SDK
   `7.15.0a20260728` from the AMD multi-architecture package index.
 - Native `amd-torch-device-gfx1031` package.
 - `triton-windows==3.7.0.post26`.
-- `comfy-kitchen==0.2.31`.
+- `comfy-kitchen==0.2.44`; on `gfx1031` the installer additionally installs
+  the `patientx/comfy-kitchen` fork wheel with a native HIP INT8 backend
+  (`install_kitchen_rdna2.py`).
+- `comfy-aimdo==0.6.2`.
 - `patientx/ComfyUI-INT8-Fast-ROCM` commit
   `78e9875550df441c17ed2a225deae90c4211a09f` plus the hash-checked local
   `gfx1031` W4A8 patch.

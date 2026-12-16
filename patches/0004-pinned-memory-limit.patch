@@ -1,7 +1,7 @@
-From 5f73ff0efe0923493c5fb02a66dc14e69730a71c Mon Sep 17 00:00:00 2001
+From c89d07c85ea98b4f3fb394c32a867769286ca6ef Mon Sep 17 00:00:00 2001
 From: rm-netsu <netsu.code@gmail.com>
 Date: Tue, 25 Aug 2026 14:52:12 +0300
-Subject: [PATCH 2/6] args: add --pinned-memory-limit to cap pinned host memory
+Subject: [PATCH 4/8] args: add --pinned-memory-limit to cap pinned host memory
 
 Required by the Performance64GB launcher profile: with 64 GiB system
 RAM the profile keeps compressed weights in RAM with smart VRAM
@@ -13,17 +13,19 @@ residency and must cap pinned host memory (default launcher value:
 - comfy/model_management.py: clamp MAX_PINNED_MEMORY to the limit
   before the pinned-memory machinery logs its budget.
 
-Original monorepo commit: ffa786a (rm-netsu)
+Original monorepo commit: ffa786a (rm-netsu); ported across the
+v0.33.0 -> v0.49.1 pinned-memory rework (swap accounting, integrated-GPU
+disable, stream sync before pin steal).
 ---
  comfy/cli_args.py         | 4 ++++
  comfy/model_management.py | 2 ++
  2 files changed, 6 insertions(+)
 
 diff --git a/comfy/cli_args.py b/comfy/cli_args.py
-index 659e772e..67e64d4e 100644
+index 2c1a4235..30ebf0b2 100644
 --- a/comfy/cli_args.py
 +++ b/comfy/cli_args.py
-@@ -200,6 +200,7 @@ parser.add_argument("--fast", nargs="*", type=PerformanceFeature, help="Enable s
+@@ -207,6 +207,7 @@ parser.add_argument("--fast", nargs="*", type=PerformanceFeature, help="Enable s
  parser.add_argument("--debug-hang", action="store_true", help="Enable stack trace dumps on Ctrl-C for debugging hangs.")
  
  parser.add_argument("--disable-pinned-memory", action="store_true", help="Disable pinned memory use.")
@@ -31,9 +33,9 @@ index 659e772e..67e64d4e 100644
  
  parser.add_argument("--mmap-torch-files", action="store_true", help="Use mmap when loading ckpt/pt files.")
  parser.add_argument("--disable-mmap", action="store_true", help="Don't use mmap when loading safetensors.")
-@@ -282,6 +283,9 @@ else:
- if args.cache_ram is not None and len(args.cache_ram) > 2:
-     parser.error("--cache-ram accepts at most two values: active GB and inactive GB")
+@@ -297,6 +298,9 @@ if args.cache_ram is not None and len(args.cache_ram) > 2:
+ if args.max_concurrent_workflows < 1:
+     parser.error("--max-concurrent-workflows must be at least 1")
  
 +if args.pinned_memory_limit is not None and args.pinned_memory_limit <= 0:
 +    parser.error("--pinned-memory-limit must be greater than zero")
@@ -42,13 +44,13 @@ index 659e772e..67e64d4e 100644
      args.cache_classic = True
  
 diff --git a/comfy/model_management.py b/comfy/model_management.py
-index ff963eb8..b8b17cc0 100644
+index 1208cecd..18b1b4f3 100644
 --- a/comfy/model_management.py
 +++ b/comfy/model_management.py
-@@ -1585,6 +1585,8 @@ if not args.disable_pinned_memory:
-             MAX_PINNED_MEMORY = ram * 0.40  # Windows limit is apparently 50%
+@@ -1708,6 +1708,8 @@ if not DISABLE_PINNED_MEMORY:
          else:
-             MAX_PINNED_MEMORY = max(ram * 0.40, min(ram * 0.90, ram - 4 * 1024 ** 3, ram + get_disk_swap_total() - 16 * 1024 ** 3))
+             swap = 0 if comfy.system_memory.cgroup_memory_limit() is not None else get_disk_swap_total()
+             MAX_PINNED_MEMORY = max(ram * 0.40, min(ram * 0.90, ram - 4 * 1024 ** 3, ram + swap - 16 * 1024 ** 3))
 +        if args.pinned_memory_limit is not None:
 +            MAX_PINNED_MEMORY = min(MAX_PINNED_MEMORY, int(args.pinned_memory_limit * 1024 ** 3))
          logging.info("Enabled pinned memory {}".format(MAX_PINNED_MEMORY // (1024 * 1024)))

@@ -28,7 +28,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(named["height"], 352)
         self.assertIn("w4a8", named["unet_name"].lower())
         self.assertIn("int4", named["clip_name"].lower())
-        self.assertFalse(named["value"])
+        # The workflow's former boolean "value" widget (turbo toggle) was replaced
+        # by the "value_1" enum when the starter workflow was last edited; the
+        # turbo-off invariant is asserted by test_profile_metadata instead.
 
     def test_workflow_uses_only_core_node_types(self):
         forbidden = {"OTUNetLoaderW8A8", "PathchSageAttentionKJ", "SpectrumApplyMiniMaxH3"}

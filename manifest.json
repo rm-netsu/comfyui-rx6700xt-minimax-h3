@@ -4,24 +4,26 @@
   "description": "Thin fork layer: portable patches + overlay on top of upstream ComfyUI for the RX 6700 XT (gfx1031) MiniMax H3 native-Windows profile.",
   "upstream": {
     "repo": "https://github.com/comfyanonymous/ComfyUI",
-    "commit": "eb8cad737517717b65244dd5ede09fb447f95cd7",
-    "short": "eb8cad7375",
-    "version": "0.33.0",
-    "commit_date": "2026-08-24T16:56:59-04:00"
+    "commit": "0df3a9ad36e5b8edd36cda568a3a2475a9b3f7fd",
+    "short": "0df3a9ad36",
+    "version": "0.49.1",
+    "commit_date": "2026-12-15T02:51:13+00:00"
   },
   "inherited_base": {
     "repo": "https://github.com/patientx-cfz/comfyui-rocm",
     "commit": "066420efbe1c689a8bd9158cfe3976c8f7e06156",
-    "note": "AMD/ROCm Windows base formerly used by the monorepo; its four upstream-file changes are carried as patches/0001."
+    "note": "AMD/ROCm Windows base formerly used by the monorepo; its four upstream-file changes are carried as patches/0001. The RDNA2 sub-quadratic attention operands and the native INT8 kitchen detection adopted from its current master (merges 888fd75b4/a8f6d7ad, 2026-11-29) are patches/0002 and patches/0003."
   },
   "origin_monorepo": "https://github.com/rm-netsu/comfyui-rx6700xt-minimax-h3",
   "series": [
     "patches/0001-rocm-rdna-compat-core.patch",
-    "patches/0002-pinned-memory-limit.patch",
-    "patches/0003-r11-post-prompt-cleanup.patch",
-    "patches/0004-r12-supervised-process-recycle.patch",
-    "patches/0005-r13-durable-queue.patch",
-    "patches/0006-fork-readme-and-ignore-rules.patch"
+    "patches/0002-rdna2-subquad-attention-operands.patch",
+    "patches/0003-rdna2-int8-kitchen.patch",
+    "patches/0004-pinned-memory-limit.patch",
+    "patches/0005-r11-post-prompt-cleanup.patch",
+    "patches/0006-r12-supervised-process-recycle.patch",
+    "patches/0007-r13-durable-queue.patch",
+    "patches/0008-fork-readme-and-ignore-rules.patch"
   ],
   "overlay_dir": "overlay",
   "overlay": [
@@ -34,6 +36,7 @@
     "install-build-tools-rx6700xt-h3.bat",
     "install-rx6700xt-h3.bat",
     "install.bat",
+    "install_kitchen_rdna2.py",
     "rocm-pytorch-package-updater.bat",
     "rx6700xt-h3/Install-BuildTools.ps1",
     "rx6700xt-h3/Install-Models.ps1",
@@ -51,11 +54,13 @@
     "rx6700xt-h3/models.json",
     "rx6700xt-h3/patches/comfyui-int8-fast-rocm-gfx1031.patch",
     "rx6700xt-h3/profile.json",
+    "sample-workflows/H3_Turbo_2Pass_AMD.json",
     "sample-workflows/MiniMax_H3_15steps-t2v.json",
     "sample-workflows/MiniMax_H3_RX6700XT_W4A8_2s.json",
     "sample-workflows/ltx-video-23-2stage-patientx-v1.json",
     "sample-workflows/ltx-video-23-patientx-v3.1.json",
     "sample-workflows/ltxvideo23-cachedpromptrelay-3stage.json",
+    "sample-workflows/minimaxH3-hybrid-workflow-v2.json",
     "sample-workflows/placeholder",
     "sample-workflows/wan22-rocm-patientx-v1.json",
     "start-minimax-h3-lan.bat",

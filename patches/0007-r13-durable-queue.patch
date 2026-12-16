@@ -1,7 +1,7 @@
-From c8f7ef50f26f6aae6b2f9b8c4687fdf7a725a35c Mon Sep 17 00:00:00 2001
+From 254ff04d7b5f520b7b92061f501fd8bb160037a0 Mon Sep 17 00:00:00 2001
 From: rm-netsu <netsu.code@gmail.com>
 Date: Wed, 26 Aug 2026 00:32:53 +0300
-Subject: [PATCH 5/6] r13: durable prompt queue journal across restarts
+Subject: [PATCH 7/8] r13: durable prompt queue journal across restarts
 
 r12 recycles the process after every prompt, which previously
 dropped pending prompts and visible history.  r13 adds an atomic
@@ -21,28 +21,33 @@ journal is moved to an .invalid-<timestamp> recovery file.
 - comfy/cli_args.py: --queue-state-file.
 - comfy/queue_state.py: new validated-journal module.
 - execution.py: PromptQueue restores from and persists to the journal
-  on every mutation.
+  on every mutation (put, get, task_done, wipe/delete queue/history).
 - server.py: wire the journal into PromptQueue (only together with
   --restart-process-after-prompt) and restore the prompt counter.
 - main.py: persist the queue before the restart exit; stay alive if
   the queue could not be persisted safely.
 
+Port note: v0.49.1's PromptQueue grew worker hooks (on_change,
+interrupt_prompt) and concurrent-task support; the journal hooks ride
+the same mutex, and a failed persist cancels the restart by clearing
+the completed-prompt latch instead of a tight `continue`.
+
 See overlay/rx6700xt-h3/R13-DURABLE-QUEUE.md in this layer.
-Original monorepo commit: a17b801 (rm-netsu)
+Original monorepo commit: a17b801 (rm-netsu).
 ---
  comfy/cli_args.py    |   1 +
  comfy/queue_state.py | 168 +++++++++++++++++++++++++++++++++++++++++++
  execution.py         |  60 +++++++++++++++-
- main.py              |   5 ++
+ main.py              |  24 ++++---
  server.py            |   6 +-
- 5 files changed, 237 insertions(+), 3 deletions(-)
+ 5 files changed, 247 insertions(+), 12 deletions(-)
  create mode 100644 comfy/queue_state.py
 
 diff --git a/comfy/cli_args.py b/comfy/cli_args.py
-index 331bbfab..a7742fc7 100644
+index e16c84b2..4922dcf8 100644
 --- a/comfy/cli_args.py
 +++ b/comfy/cli_args.py
-@@ -203,6 +203,7 @@ parser.add_argument("--disable-pinned-memory", action="store_true", help="Disabl
+@@ -210,6 +210,7 @@ parser.add_argument("--disable-pinned-memory", action="store_true", help="Disabl
  parser.add_argument("--pinned-memory-limit", type=float, default=None, metavar="GB", help="Limit pinned host memory to the specified number of GB.")
  parser.add_argument("--free-memory-after-prompt", action="store_true", help="Unload models, clear the execution cache, and release unused device memory after each prompt.")
  parser.add_argument("--restart-process-after-prompt", action="store_true", help="Exit with the supervised-restart status after each completed prompt so the next prompt uses a fresh accelerator process.")
@@ -225,30 +230,30 @@ index 00000000..17864f42
 +        return None
 +    return destination
 diff --git a/execution.py b/execution.py
-index 0b858969..a48587ee 100644
+index 6cef913f..c10aabe1 100644
 --- a/execution.py
 +++ b/execution.py
-@@ -20,6 +20,7 @@ import comfy.model_patcher
- import comfy.model_prefetch
+@@ -21,6 +21,7 @@ import comfy.model_prefetch
+ import comfy.system_memory
  import comfy_aimdo.model_vbar
  from comfy.internal_logging import detail
 +from comfy.queue_state import QueueStateError, load_queue_state, quarantine_queue_state, save_queue_state
  
  from latent_preview import set_preview_method
  import nodes
-@@ -1249,7 +1250,7 @@ async def validate_prompt(prompt_id, prompt, partial_execution_list: Union[list[
+@@ -1414,7 +1415,7 @@ async def validate_prompt(prompt_id, prompt, partial_execution_list: Union[list[
  MAXIMUM_HISTORY_SIZE = 10000
  
  class PromptQueue:
--    def __init__(self, server):
-+    def __init__(self, server, state_file=None):
+-    def __init__(self, server: "ExecutionServer"):
++    def __init__(self, server: "ExecutionServer", state_file=None):
          self.server = server
          self.mutex = threading.RLock()
          self.not_empty = threading.Condition(self.mutex)
-@@ -1258,10 +1259,61 @@ class PromptQueue:
-         self.currently_running = {}
-         self.history = {}
-         self.flags = {}
+@@ -1426,10 +1427,61 @@ class PromptQueue:
+         # Hooks the worker installs: wake it on any change, and route interrupts to its executor.
+         self.on_change = lambda: None
+         self.interrupt_prompt = lambda prompt_id: nodes.interrupt_processing()
 +        self.state_file = state_file
 +        self.restored_next_number = 0
 +        self._restore_state()
@@ -306,8 +311,8 @@ index 0b858969..a48587ee 100644
 +            self._persist_state_locked()
              self.server.queue_updated()
              self.not_empty.notify()
- 
-@@ -1275,6 +1327,7 @@ class PromptQueue:
+             self.on_change()
+@@ -1444,6 +1496,7 @@ class PromptQueue:
              i = self.task_counter
              self.currently_running[i] = copy.deepcopy(item)
              self.task_counter += 1
@@ -315,15 +320,15 @@ index 0b858969..a48587ee 100644
              self.server.queue_updated()
              return (item, i)
  
-@@ -1303,6 +1356,7 @@ class PromptQueue:
+@@ -1472,6 +1525,7 @@ class PromptQueue:
                  'status': status_dict,
              }
              self.history[prompt[1]].update(history_result)
 +            self._persist_state_locked()
              self.server.queue_updated()
+             self.on_change()
  
-     # Note: slow
-@@ -1346,6 +1400,7 @@ class PromptQueue:
+@@ -1512,6 +1566,7 @@ class PromptQueue:
      def wipe_queue(self):
          with self.mutex:
              self.queue = []
@@ -331,7 +336,7 @@ index 0b858969..a48587ee 100644
              self.server.queue_updated()
  
      def delete_queue_item(self, function):
-@@ -1357,6 +1412,7 @@ class PromptQueue:
+@@ -1523,6 +1578,7 @@ class PromptQueue:
                      else:
                          self.queue.pop(x)
                          heapq.heapify(self.queue)
@@ -339,7 +344,7 @@ index 0b858969..a48587ee 100644
                      self.server.queue_updated()
                      return True
          return False
-@@ -1391,10 +1447,12 @@ class PromptQueue:
+@@ -1557,10 +1613,12 @@ class PromptQueue:
      def wipe_history(self):
          with self.mutex:
              self.history = {}
@@ -353,28 +358,47 @@ index 0b858969..a48587ee 100644
      def set_flag(self, name, data):
          with self.mutex:
 diff --git a/main.py b/main.py
-index 80d1a96c..88faee83 100644
+index b6958fb7..7f5cdc9f 100644
 --- a/main.py
 +++ b/main.py
-@@ -470,6 +470,11 @@ def prompt_worker(q, server_instance):
-                 asset_seeder.resume()
+@@ -499,15 +499,21 @@ async def prompt_worker_loop(q, server_instance, asset_manager, e):
+                     background_scan_paused = False
  
-         if restart_process_after_prompt:
-+            if not q.persist_state_for_restart():
-+                logging.error(
-+                    "The process will stay alive because its pending queue could not be persisted safely."
-+                )
-+                continue
-             logging.info(
-                 "Prompt complete. Restarting the supervised ComfyUI process to reset the HIP/WDDM context."
-             )
+             if completed_prompt and args.restart_process_after_prompt:
+-                logging.info(
+-                    "Prompt complete. Restarting the supervised ComfyUI process to reset the HIP/WDDM context."
+-                )
+-                # Give the websocket sender a short window to deliver the completed
+-                # status before the listening socket is recycled by the supervisor.
+-                await asyncio.sleep(0.75)
+-                PROCESS_RESTART_REQUESTED.set()
+-                server_instance.loop.call_soon_threadsafe(server_instance.loop.stop)
+-                return
++                if not q.persist_state_for_restart():
++                    logging.error(
++                        "The process will stay alive because its pending queue could not be persisted safely."
++                    )
++                    completed_prompt = False
++                else:
++                    logging.info(
++                        "Prompt complete. Restarting the supervised ComfyUI process to reset the HIP/WDDM context."
++                    )
++                    # Give the websocket sender a short window to deliver the completed
++                    # status before the listening socket is recycled by the supervisor.
++                    await asyncio.sleep(0.75)
++                    PROCESS_RESTART_REQUESTED.set()
++                    server_instance.loop.call_soon_threadsafe(server_instance.loop.stop)
++                    return
+ 
+             completed_prompt = False
+ 
 diff --git a/server.py b/server.py
-index c9ffcaa0..cf629fb7 100644
+index 4c94ea7e..ab013f8f 100644
 --- a/server.py
 +++ b/server.py
-@@ -223,11 +223,13 @@ class PromptServer():
-         self.node_replace_manager = NodeReplaceManager()
+@@ -271,11 +271,13 @@ class PromptServer():
          self.internal_routes = InternalRoutes(self)
+         self.deploy_to_cloud_routes = deploy_to_cloud.DeployToCloudRoutes(self)
          self.supports = ["custom_nodes_from_web"]
 -        self.prompt_queue = execution.PromptQueue(self)
 +        self.number = 0

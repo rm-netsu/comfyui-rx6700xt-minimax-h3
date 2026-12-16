@@ -355,6 +355,26 @@ function Install-Runtime {
     )
 }
 
+function Install-KitchenRdna2Fork {
+    if ($SkipRuntime) {
+        return
+    }
+
+    Write-Step "Installing the RDNA2 comfy-kitchen fork (native HIP INT8 backend)"
+    $kitchenScript = Join-Path $Root "install_kitchen_rdna2.py"
+    if (-not (Test-Path -LiteralPath $kitchenScript)) {
+        throw "Missing $kitchenScript"
+    }
+
+    # Failure is deliberately non-fatal: the official comfy-kitchen from the
+    # pinned requirements stays installed and the external-node Triton path
+    # keeps working. Re-running the installer retries the fork wheel.
+    & $Python $kitchenScript
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "comfy-kitchen fork install failed (exit $LASTEXITCODE). The official comfy-kitchen stays installed. Re-run this installer to retry."
+    }
+}
+
 function Install-Int8Patch {
     if ($SkipCustomNode) {
         Write-Warning "Skipping the RDNA2 INT8 patch. MiniMax H3 W4A8 is not expected to work safely without it."
@@ -469,12 +489,14 @@ function Install-Int8Patch {
 Assert-Host
 Install-LocalPython
 Install-Runtime
+Install-KitchenRdna2Fork
 Install-Int8Patch
 
 $record = [ordered]@{
     profile = $Profile.name
     installed_at_utc = [DateTime]::UtcNow.ToString("o")
     base_commit = $Profile.source.base_commit
+    base_tag = $Profile.source.base_tag
     gfx = $Profile.target.gfx
     torch = $Profile.rocm.torch
     rocm = $Profile.rocm.sdk_devel

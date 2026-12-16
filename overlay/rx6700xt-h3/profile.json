@@ -29,6 +29,11 @@
   },
   "extensions": {
     "triton_windows": "3.7.0.post26",
+    "kitchen_rdna2_fork": {
+      "repository": "https://github.com/patientx/comfy-kitchen",
+      "installer": "install_kitchen_rdna2.py",
+      "note": "Latest win_amd64 release wheel from the patientx/comfy-kitchen fork; native HIP INT8 backend for RDNA2. Installed over the official comfy-kitchen pin; failure falls back to the official wheel."
+    },
     "int8_fast_rocm": {
       "repository": "https://github.com/patientx/ComfyUI-INT8-Fast-ROCM.git",
       "commit": "78e9875550df441c17ed2a225deae90c4211a09f",
@@ -36,8 +41,11 @@
     }
   },
   "source": {
+    "comfyui_upstream_repository": "https://github.com/comfyanonymous/ComfyUI",
+    "base_commit": "0df3a9ad36e5b8edd36cda568a3a2475a9b3f7fd",
+    "base_tag": "v0.49.1",
     "comfyui_rocm_repository": "https://github.com/patientx-cfz/comfyui-rocm.git",
-    "base_commit": "066420efbe1c689a8bd9158cfe3976c8f7e06156",
+    "comfyui_rocm_note": "RDNA1/2 compat layer and RDNA2 optimizations from this fork are carried as patches 0001-0003.",
     "workflow_templates_commit": "2ded761bde3af3b4c8e905e162f45551cbec12ea"
   }
 }
