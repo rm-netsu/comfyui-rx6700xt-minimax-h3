@@ -1,7 +1,8 @@
-From c89d07c85ea98b4f3fb394c32a867769286ca6ef Mon Sep 17 00:00:00 2001
+From 078ed32563a03e78f387fc53e2b63467887b9815 Mon Sep 17 00:00:00 2001
 From: rm-netsu <netsu.code@gmail.com>
 Date: Tue, 25 Aug 2026 14:52:12 +0300
-Subject: [PATCH 4/8] args: add --pinned-memory-limit to cap pinned host memory
+Subject: [PATCH 04/11] args: add --pinned-memory-limit to cap pinned host
+ memory
 
 Required by the Performance64GB launcher profile: with 64 GiB system
 RAM the profile keeps compressed weights in RAM with smart VRAM

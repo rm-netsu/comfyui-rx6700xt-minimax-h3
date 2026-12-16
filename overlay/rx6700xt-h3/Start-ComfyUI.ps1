@@ -275,6 +275,12 @@ $env:TORCH_BACKENDS_CUDA_MATH_SDP_ENABLED = "1"
 $env:TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL = "0"
 $env:ROCM_INT8_KITCHEN_PATCH = "force"
 $env:COMFYUI_ENABLE_MIOPEN = "0"
+# The ROCruntime profiler-tool hook can leave one CPU thread (rocr::core::Runtime::
+# AsyncEventsLoop) busy-polling at 100% forever once the first HIP kernel or event
+# runs (observed with AMD's wheel-bundled ROCm runtimes on other RDNA targets;
+# documented by the 0c33/minimax-h3-rdna4 project). Results and speed are unchanged
+# with the hook disabled; unset this variable only when profiling with rocprof.
+$env:HSA_TOOLS_DISABLE_REGISTER = "1"
 $env:TRITON_PRINT_AUTOTUNING = "0"
 $env:TRITON_CACHE_AUTOTUNING = "1"
 $env:PYTORCH_TUNABLEOP_ENABLED = "0"

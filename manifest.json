@@ -4,15 +4,15 @@
   "description": "Thin fork layer: portable patches + overlay on top of upstream ComfyUI for the RX 6700 XT (gfx1031) MiniMax H3 native-Windows profile.",
   "upstream": {
     "repo": "https://github.com/comfyanonymous/ComfyUI",
-    "commit": "0df3a9ad36e5b8edd36cda568a3a2475a9b3f7fd",
-    "short": "0df3a9ad36",
-    "version": "0.49.1",
-    "commit_date": "2026-12-15T02:51:13+00:00"
+    "commit": "7eab59be245c66aeed421b7999020c748e44399a",
+    "short": "7eab59be24",
+    "version": "0.49.2",
+    "commit_date": "2026-12-16T19:29:14+00:00"
   },
   "inherited_base": {
     "repo": "https://github.com/patientx-cfz/comfyui-rocm",
     "commit": "066420efbe1c689a8bd9158cfe3976c8f7e06156",
-    "note": "AMD/ROCm Windows base formerly used by the monorepo; its four upstream-file changes are carried as patches/0001. The RDNA2 sub-quadratic attention operands and the native INT8 kitchen detection adopted from its current master (merges 888fd75b4/a8f6d7ad, 2026-11-29) are patches/0002 and patches/0003."
+    "note": "AMD/ROCm Windows base formerly used by the monorepo; its four upstream-file changes are carried as patches/0001. The RDNA2 sub-quadratic attention operands and the native INT8 kitchen detection adopted from its current master (merges 888fd75b4/a8f6d7ad, 2026-11-29) are patches/0002 and patches/0003. The attention_split final-slice fix adopted from unixyo/rdna2-gfx1030-imagegen-recipes is patches/0008; the MIOpen-less conv decomposition and the chunked-SDPA score budget adopted from vallicgrr/rx6800-comfyui are patches/0009 and patches/0010. The full survey, including every repository examined and the adopt/reject reasoning, is recorded in docs/rocm-fork-research.md."
   },
   "origin_monorepo": "https://github.com/rm-netsu/comfyui-rx6700xt-minimax-h3",
   "series": [
@@ -23,7 +23,10 @@
     "patches/0005-r11-post-prompt-cleanup.patch",
     "patches/0006-r12-supervised-process-recycle.patch",
     "patches/0007-r13-durable-queue.patch",
-    "patches/0008-fork-readme-and-ignore-rules.patch"
+    "patches/0008-attention-split-final-slice.patch",
+    "patches/0009-rdna2-conv-decomposition.patch",
+    "patches/0010-rdna2-chunked-sdpa.patch",
+    "patches/0011-fork-readme-and-ignore-rules.patch"
   ],
   "overlay_dir": "overlay",
   "overlay": [

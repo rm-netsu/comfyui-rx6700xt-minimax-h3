@@ -5,4 +5,7 @@ patches/0004-pinned-memory-limit.patch
 patches/0005-r11-post-prompt-cleanup.patch
 patches/0006-r12-supervised-process-recycle.patch
 patches/0007-r13-durable-queue.patch
-patches/0008-fork-readme-and-ignore-rules.patch
+patches/0008-attention-split-final-slice.patch
+patches/0009-rdna2-conv-decomposition.patch
+patches/0010-rdna2-chunked-sdpa.patch
+patches/0011-fork-readme-and-ignore-rules.patch

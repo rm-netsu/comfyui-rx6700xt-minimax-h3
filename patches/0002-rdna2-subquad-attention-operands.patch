@@ -1,7 +1,7 @@
-From 25a2f9bffc02667f8d2085c01a2f8df476bb273b Mon Sep 17 00:00:00 2001
+From d293670d088f0901d097a3d346c1fc8a17e8a423 Mon Sep 17 00:00:00 2001
 From: patientx <patient.x@gmail.com>
 Date: Sun, 29 Nov 2026 19:44:01 +0300
-Subject: [PATCH 2/8] attention: contiguous sub-quadratic operands on
+Subject: [PATCH 02/11] attention: contiguous sub-quadratic operands on
  RDNA2-and-older
 
 attention_sub_quad builds its query and key as views of the [b, s, h, d]

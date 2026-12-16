@@ -1,7 +1,7 @@
-From 246786c59838e28e5bdb93ec052c485aafa979bf Mon Sep 17 00:00:00 2001
+From 68df48f74df76013bed7eb06cfd8cd423cf3072e Mon Sep 17 00:00:00 2001
 From: patientx <patient.x@gmail.com>
 Date: Sun, 29 Nov 2026 19:44:01 +0300
-Subject: [PATCH 3/8] quant: native INT8 GEMM support on RDNA2 via
+Subject: [PATCH 03/11] quant: native INT8 GEMM support on RDNA2 via
  comfy-kitchen backends
 
 PyTorch ROCm wheels ship hipBLASLt without INT8 Tensile kernels for RDNA2

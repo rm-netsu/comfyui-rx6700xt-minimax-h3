@@ -1,7 +1,7 @@
-From e66b856f44a5cc2dbabc99219d77f8284d284eea Mon Sep 17 00:00:00 2001
+From fbe5e2128a60ee0ab06b81c9761d3803b4b4ec4d Mon Sep 17 00:00:00 2001
 From: rm-netsu <netsu.code@gmail.com>
 Date: Tue, 25 Aug 2026 22:36:48 +0300
-Subject: [PATCH 5/8] r11: ordered DynamicVRAM cleanup after each prompt
+Subject: [PATCH 05/11] r11: ordered DynamicVRAM cleanup after each prompt
 
 On Windows ROCm a completed DynamicVRAM prompt can leave AIMDO host
 staging buffers and pinned registrations alive after the standard

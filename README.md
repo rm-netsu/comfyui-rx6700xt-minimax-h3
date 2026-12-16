@@ -7,13 +7,13 @@ profile files) is reorganized into a thin fork:
 
 | Piece | Count | Meaning |
 | --- | --- | --- |
-| pinned upstream | `comfyanonymous/ComfyUI` `0df3a9ad36` (v0.49.1, 2026-12-15) | the only ComfyUI source, fetched at build time |
-| `patches/` | 8 commits (13 core files) | `git am` series: 12 upstream files modified + `comfy/queue_state.py` added |
+| pinned upstream | `comfyanonymous/ComfyUI` `7eab59be24` (v0.49.2, 2026-12-16) | the only ComfyUI source, fetched at build time |
+| `patches/` | 11 commits (14 core files) | `git am` series: 13 upstream files modified + `comfy/queue_state.py` added |
 | `overlay/` | 40 files | profile-owned files copied verbatim into the tree |
 | `prune` list | 43 files | upstream placeholders/examples/configs removed from the built tree |
 
 `scripts/bootstrap.*` reproduces the full profile working tree from
-those four pieces and leaves a clean git history — 8 feature commits
+those four pieces and leaves a clean git history — 11 feature commits
 plus one layer-apply commit — that can be rebased or pushed.
 
 ## Layout
@@ -31,7 +31,12 @@ comfyui-rx6700xt-minimax-h3-thin-fork/
 │   ├── 0005-r11-post-prompt-cleanup.patch
 │   ├── 0006-r12-supervised-process-recycle.patch
 │   ├── 0007-r13-durable-queue.patch
-│   └── 0008-fork-readme-and-ignore-rules.patch
+│   ├── 0008-attention-split-final-slice.patch
+│   ├── 0009-rdna2-conv-decomposition.patch
+│   ├── 0010-rdna2-chunked-sdpa.patch
+│   └── 0011-fork-readme-and-ignore-rules.patch
+├── docs/
+│   └── rocm-fork-research.md  # the 2026-12 community RDNA2 fork survey
 ├── overlay/                  # 40 profile files, mirroring their target paths
 └── scripts/
     ├── bootstrap.sh / bootstrap.ps1
@@ -84,7 +89,10 @@ uncommitted).
 | `0005-r11-post-prompt-cleanup` | `cli_args.py`, `model_management.py`, `main.py` | `--free-memory-after-prompt` and the ordered DynamicVRAM/AIMDO cleanup so the next sampler does not spill into shared GPU memory. Diagnostic path; ported to the v0.49.x async `prompt_worker_loop`. See `overlay/rx6700xt-h3/R11-MEMORY-CLEANUP.md`. |
 | `0006-r12-supervised-process-recycle` | `cli_args.py`, `main.py` | `--restart-process-after-prompt`: exit with private status 75 after each prompt so the launcher can recycle the degraded HIP/WDDM process. See `R12-PROCESS-RECYCLE.md`. |
 | `0007-r13-durable-queue` | `cli_args.py`, `comfy/queue_state.py` (new), `execution.py`, `main.py`, `server.py` | `--queue-state-file`: atomic journal (`user/rx6700xt-h3-queue-state.json`) that survives the r12 restarts — pending prompts, order, history, next queue number; never stores API credentials. See `R13-DURABLE-QUEUE.md`. |
-| `0008-fork-readme-and-ignore-rules` | `README.md`, `.gitignore` | The profile landing README replaces the upstream one; local install state (`python_env/`, caches, install markers, diagnostic report) is ignored. |
+| `0008-attention-split-final-slice` | `attention.py` | Adopted from `unixyo/rdna2-gfx1030-imagegen-recipes`: allow a shorter final `attention_split` slice when the token count is not divisible. The full-width fallback defeats the OOM retry and allocated the whole 13.9 GiB score matrix on an H3 first step; the same expression is still in upstream v0.49.2, so the fix is not arch-gated. |
+| `0009-rdna2-conv-decomposition` | `ops.py` | Adopted from `vallicgrr/rx6800-comfyui` (written for gfx1030, widened to the RDNA1/2 family): per-tap `Conv3d`→`Conv2d` and `Conv1d`→matmul decomposition where MIOpen ships no CK conv kernels — 3-6× faster stride-1 video-VAE convolution (and no long-kernel TDR), 40× faster dilated audio-VAE convolution. CPU-validated against eager conv in this repo's build (max deviation ≤ 1.2e-5, fp32). |
+| `0010-rdna2-chunked-sdpa` | `ops.py` | Adopted from `vallicgrr/rx6800-comfyui` (same widening): query-chunked math for unmasked SDPA calls over 64M score elements on RDNA1/2, whose SDPA has no memory-efficient backend; VAE-internal, vision-token, and custom-node attention no longer spill multi-GiB scores into shared GPU memory. CPU-validated against `F.scaled_dot_product_attention` (max deviation ≤ 6e-7, fp32). |
+| `0011-fork-readme-and-ignore-rules` | `README.md`, `.gitignore` | The profile landing README replaces the upstream one; local install state (`python_env/`, caches, install markers, diagnostic report) is ignored. |
 
 ## What the overlay carries
 
@@ -158,16 +166,21 @@ way and re-checked by hand because the prompt-execution architecture
 changed (async `prompt_worker_loop`, concurrent run_prompt tasks,
 PromptQueue worker hooks); a small jump usually applies mechanically.
 
-After a pin move, also review the adopted patches 0002/0003: when
-upstream merges Comfy-Org/ComfyUI#17500 or gains a capable native INT8
-backend for RDNA2, the corresponding patch should be dropped or
-re-synced with the `comfyui-rocm` master it was adopted from.
+After a pin move, also review the adopted patches: when upstream merges
+Comfy-Org/ComfyUI#17500 or gains a capable native INT8 backend for
+RDNA2, patches 0002/0003 should be dropped or re-synced with the
+`comfyui-rocm` master they were adopted from; the same applies to
+0008 (upstream `attention_split` slicing), and 0009/0010 if MIOpen or
+SDPA ever grow RDNA1/2 kernels. The full survey behind the December
+2026 adoption round — every repository examined, what was adopted,
+and what was rejected with reasons — is recorded in
+[`docs/rocm-fork-research.md`](docs/rocm-fork-research.md).
 
 ## Provenance and license
 
 - Upstream: `comfyanonymous/ComfyUI` (GPL-3.0), pinned at
-  `0df3a9ad36e5b8edd36cda568a3a2475a9b3f7fd` (upstream `0.49.1`,
-  2026-12-15). The `git am` series records every original author and
+  `7eab59be245c66aeed421b7999020c748e44399a` (upstream `0.49.2`,
+  2026-12-16). The `git am` series records every original author and
   date in its headers.
 - The monorepo's former ComfyUI base was
   `patientx-cfz/comfyui-rocm@066420efbe1c689a8bd9158cfe3976c8f7e06156`;
@@ -176,6 +189,13 @@ re-synced with the `comfyui-rocm` master it was adopted from.
   same fork's current master (2026-11-29) and keep the `patientx`
   authorship; `comfyui-rocm` itself stays a moving target that this
   layer syncs from, not a pin.
+- Patch 0008 is adopted from
+  `unixyo/rdna2-gfx1030-imagegen-recipes` (MIT; measured on an RX 6900 XT)
+  and keeps the `unixyo` authorship. Patches 0009 and 0010 are adopted
+  from `vallicgrr/rx6800-comfyui` (GPL-3.0; measured on an RX 6800)
+  and keep the `vallicgrr` authorship. See
+  [`docs/rocm-fork-research.md`](docs/rocm-fork-research.md) for the
+  survey that produced them.
 - Profile work by `rm-netsu` (monorepo commits `e21c6e0`..`a17b801`,
   ported to the v0.49.x architecture in this revision).
 - Patches are derivative works of GPL-3.0 files; the layer as a whole

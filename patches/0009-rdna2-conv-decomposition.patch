@@ -1,0 +1,132 @@
+From 997684473b11f0a9b1a1c25cf543416319e0e7e7 Mon Sep 17 00:00:00 2001
+From: vallicgrr <vallicgrr@gmail.com>
+Date: Thu, 1 Oct 2026 22:59:20 +0900
+Subject: [PATCH 09/11] conv: per-tap 2D decomposition for RDNA1/RDNA2
+ MIOpen-less convs
+
+MIOpen ships no CK convolution kernels for the RDNA1/RDNA2 family
+(gfx101/gfx102/gfx103), so on these GPUs stride-1 Conv3d runs 3-6x
+slower than the same work as per-time-tap Conv2d calls and long
+kernels can trip the Windows TDR (HIP "unspecified launch failure"
+during GPU video-VAE decode), while dilated Conv1d only gets MIOpen's
+naive kernel or a GEMM solver that PyTorch does not pass a workspace
+for (40x slower per layer, plus a multi-minute per-process MIOpen
+search for those shapes).
+
+- comfy/ops.py: _is_rdna1_or_rdna2() per-device family check plus
+  _conv3d_as_conv2d() and _conv1d_as_matmul() decompositions.
+- disable_weight_init.Conv3d._conv_forward: groups==1 stride-1
+  zero-padded convolutions (including causal_zero autopad) run as a
+  sum of per-temporal-tap Conv2d calls on RDNA1/RDNA2.
+- disable_weight_init.Conv1d._conv_forward: groups==1 stride-1 1D
+  convolutions run as one matmul per kernel tap, handling any
+  dilation.
+
+Measured on an RX 6800 (gfx1030): LTX video-VAE decode 44 s (CPU)
+-> 1.9 s (GPU) with the 3D fix, dilated audio-VAE layers 436 -> 9 ms
+with the 1D fix; both paths fall through to the original kernels
+unchanged on every other architecture.
+
+Adopted from vallicgrr/rx6800-comfyui (ComfyUI-RX6800-Fixes), written
+for gfx1030 and widened here to the RDNA1/RDNA2 family so it covers
+this profile's gfx1031 (RX 6700 XT).
+---
+ comfy/ops.py | 68 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 68 insertions(+)
+
+diff --git a/comfy/ops.py b/comfy/ops.py
+index a890a986..5184a832 100644
+--- a/comfy/ops.py
++++ b/comfy/ops.py
+@@ -39,6 +39,63 @@ def run_every_op():
+ 
+     comfy.model_management.throw_exception_if_processing_interrupted()
+ 
++# ----------------------------------------------------------------------------
++# RDNA1/RDNA2 (gfx101/gfx102/gfx103) MIOpen-less convolution fallbacks.
++#
++# MIOpen ships no CK convolution kernels for these architectures, so stride-1
++# 3D convolutions run on naive solvers (3-6x slower than the same work split
++# per temporal tap) and long kernels risk the Windows TDR (HIP "unspecified
++# launch failure" during GPU video-VAE decode), while dilated 1D convolutions
++# only get MIOpen's naive kernel or a GEMM solver that PyTorch does not pass
++# a workspace for.  The decompositions below run each kernel tap as a 2D
++# convolution or one matmul, which are fast paths on every backend.
++_RDNA1_RDNA2_ARCH_CACHE: dict = {}
++
++
++def _is_rdna1_or_rdna2(tensor):
++    if not tensor.is_cuda or torch.version.hip is None:
++        return False
++    index = tensor.get_device()
++    if index not in _RDNA1_RDNA2_ARCH_CACHE:
++        try:
++            arch = torch.cuda.get_device_properties(index).gcnArchName.split(":")[0]
++        except AttributeError:
++            arch = ""
++        _RDNA1_RDNA2_ARCH_CACHE[index] = arch.startswith(("gfx101", "gfx102", "gfx103"))
++    return _RDNA1_RDNA2_ARCH_CACHE[index]
++
++
++def _conv3d_as_conv2d(x, weight, bias, padding):
++    pad_t, pad_h, pad_w = padding
++    if pad_t:
++        x = torch.nn.functional.pad(x, (0, 0, 0, 0, pad_t, pad_t))
++    batch, channels, frames, height, width = x.shape
++    out_frames = frames - weight.shape[2] + 1
++    # [B, T, C, H, W] makes every temporal window a contiguous [B*T', C, H, W] view.
++    x = x.transpose(1, 2).contiguous()
++    out = None
++    for i in range(weight.shape[2]):
++        window = x[:, i:i + out_frames].reshape(batch * out_frames, channels, height, width)
++        y = torch.nn.functional.conv2d(window, weight[:, :, i], None, padding=(pad_h, pad_w))
++        out = y if out is None else out.add_(y)
++    out = out.reshape(batch, out_frames, *out.shape[1:]).transpose(1, 2).contiguous()
++    if bias is not None:
++        out += bias.reshape(1, -1, 1, 1, 1)
++    return out
++
++
++def _conv1d_as_matmul(x, weight, bias, padding, dilation):
++    x = torch.nn.functional.pad(x, (padding, padding))
++    out_len = x.shape[-1] - dilation * (weight.shape[-1] - 1)
++    out = None
++    for i in range(weight.shape[-1]):
++        y = torch.matmul(weight[:, :, i], x[:, :, i * dilation:i * dilation + out_len])
++        out = y if out is None else out.add_(y)
++    if bias is not None:
++        out += bias.reshape(1, -1, 1)
++    return out
++
++
+ def gqa_repeat_factor(query_heads, key_heads, value_heads):
+     if key_heads != value_heads:
+         raise ValueError(f"Key/value head count mismatch for GQA: {key_heads} != {value_heads}")
+@@ -662,6 +719,13 @@ class disable_weight_init:
+         def reset_parameters(self):
+             return None
+ 
++        def _conv_forward(self, input, weight, bias):
++            if (input.ndim == 3 and _is_rdna1_or_rdna2(input) and self.groups == 1
++                    and self.padding_mode == "zeros" and isinstance(self.padding, tuple)
++                    and tuple(self.stride) == (1,)):
++                return _conv1d_as_matmul(input, weight, bias, self.padding[0], self.dilation[0])
++            return super()._conv_forward(input, weight, bias)
++
+         def forward_comfy_cast_weights(self, input):
+             with CastBiasWeightContext(self, input, offloadable=True) as (weight, bias):
+                 return self._conv_forward(input, weight, bias)
+@@ -695,6 +759,10 @@ class disable_weight_init:
+         def _conv_forward(self, input, weight, bias, autopad=None, *args, **kwargs):
+             if autopad == "causal_zero":
+                 weight = weight[:, :, -input.shape[2]:, :, :]
++            if (not args and not kwargs and _is_rdna1_or_rdna2(input) and self.groups == 1
++                    and self.padding_mode == "zeros" and isinstance(self.padding, tuple)
++                    and tuple(self.stride) == (1, 1, 1) and tuple(self.dilation) == (1, 1, 1)):
++                return _conv3d_as_conv2d(input, weight, bias, self.padding)
+             if NVIDIA_MEMORY_CONV_BUG_WORKAROUND and weight.dtype in (torch.float16, torch.bfloat16):
+                 out = torch.cudnn_convolution(input, weight, self.padding, self.stride, self.dilation, self.groups, benchmark=False, deterministic=False, allow_tf32=True)
+                 if bias is not None:
+-- 
+2.47.3
+

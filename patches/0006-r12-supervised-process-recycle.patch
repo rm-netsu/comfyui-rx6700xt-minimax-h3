@@ -1,7 +1,7 @@
-From d5a4e8448286615d898740e9a2d38b50c581a938 Mon Sep 17 00:00:00 2001
+From d96e3b412b86a1e72d0b3f36332ebfaa10595d24 Mon Sep 17 00:00:00 2001
 From: rm-netsu <netsu.code@gmail.com>
 Date: Tue, 25 Aug 2026 23:58:16 +0300
-Subject: [PATCH 6/8] r12: supervised process recycling after each prompt
+Subject: [PATCH 06/11] r12: supervised process recycling after each prompt
 
 After a complete r11 cleanup the second MiniMax H3 sampler still ran
 at 116.61 s/it versus 14.90 s/it on the first run; the remaining

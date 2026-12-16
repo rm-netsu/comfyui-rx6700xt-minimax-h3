@@ -268,6 +268,39 @@ quantizations and may have a small quality loss compared with the larger INT8
 checkpoint. No throughput figure should be treated as established until it has
 been measured on physical RX 6700 XT hardware.
 
+## Troubleshooting notes from the RDNA2 survey
+
+The December 2026 survey of community ROCm/RDNA2 forks (recorded in the layer
+repository's `docs/rocm-fork-research.md`) produced a few operational notes
+beyond the patches it adopted:
+
+- **Access violation in the HIP cast-buffer allocator during model swaps**
+  (`0xC0000005` on the second swap): reported by the gfx1031-targeted
+  `eviscerations/comfyui-rinsei` project when async weight offloading was left
+  on. This profile uses two offload streams by default and the supervised
+  r12 recycle instead; if a workflow still crashes mid-prompt with AVs in the
+  cast-buffer path, try
+  `.\start-minimax-h3-local.bat -ExtraArgs "--disable-async-offload"`
+  and accept the slower synchronous offload.
+- **Quad versus split attention**: an RX 6700 XT report
+  (`GabrielSalerno03/minimax-h3-rdna2`) measured `--use-split-cross-attention`
+  1.75x faster than sub-quadratic attention on stock ComfyUI 0.33. That predates
+  the contiguous-operand fix this build carries in `0002`, which removes the
+  strided-GEMM penalty that made sub-quadratic slow. If you want to re-test on
+  this build, pass
+  `.\start-minimax-h3-local.bat -ExtraArgs "--use-split-cross-attention"`
+  (patch 0008 makes split attention safe at non-divisible token counts) and
+  compare a full render.
+- **Do not enable `expandable_segments`**: a gfx1030 report
+  (`0xra0/ComfyUI`) documents `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`
+  corrupting the first pass of a flow forward on ROCm (NaN or wrong output,
+  later passes fine). This profile never sets it; keep it that way unless AMD
+  fixes the allocator path.
+- **ROCruntime busy-poll**: if a CPU core sits at 100% whenever the ComfyUI
+  process runs, that is the profiler-tool hook documented by
+  `0c33/minimax-h3-rdna4`. `Start-ComfyUI.ps1` already sets
+  `HSA_TOOLS_DISABLE_REGISTER=1`; when launching `main.py` by hand, set it too.
+
 ## References
 
 - [AMD TheRock supported GPUs](https://github.com/ROCm/TheRock/blob/main/SUPPORTED_GPUS.md)

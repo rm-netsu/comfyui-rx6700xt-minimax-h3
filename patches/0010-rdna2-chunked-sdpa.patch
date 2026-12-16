@@ -1,0 +1,94 @@
+From 57ee0a9f4f2806b155edb9b1acbcca0fb69c2085 Mon Sep 17 00:00:00 2001
+From: vallicgrr <vallicgrr@gmail.com>
+Date: Thu, 1 Oct 2026 22:59:20 +0900
+Subject: [PATCH 10/11] attention: chunked SDPA fallback for large scores on
+ RDNA1/RDNA2
+
+ROCm SDPA has no memory-efficient kernel on the RDNA1/RDNA2 family,
+so every large unmasked call materializes the full score matrix: the
+Hunyuan3D FlashVDM refinement (~230k queries) built ~7.5 GiB of
+scores that spilled into shared memory leaving the GPU near idle,
+and MiniMax H3's ~23k-token video self-attention did the same when
+dispatched through the PyTorch attention path.
+
+- comfy/ops.py: _rdna2_chunked_sdpa() runs unmasked, non-causal,
+  GQA-free, dropout-free 4-D SDPA calls whose score matrix exceeds
+  64M elements in fixed query chunks of fp16 matmul + softmax
+  (~2e-4 measured deviation from SDPA), with the scale folded into
+  the transposed key operand.
+- Both scaled_dot_product_attention definitions (the generic and
+  the CUDA sdpa_kernel dispatch) consult the chunked path first;
+  small or masked calls are untouched.
+
+Measured on an RX 6800 (gfx1030): Hunyuan3D refinement calls 2-9 s
+-> milliseconds; H3 steps 364 s -> 34 s when routed through SDPA.
+This profile's diffusion attention uses the sub-quadratic path, so
+the chunked fallback mainly guards VAE-internal, vision-token, and
+custom-node attention.
+
+Adopted from vallicgrr/rx6800-comfyui (ComfyUI-RX6800-Fixes) and
+widened to the RDNA1/RDNA2 family so it covers this profile's
+gfx1031 (RX 6700 XT).
+---
+ comfy/ops.py | 37 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/comfy/ops.py b/comfy/ops.py
+index 5184a832..9986cf76 100644
+--- a/comfy/ops.py
++++ b/comfy/ops.py
+@@ -112,7 +112,41 @@ def repeat_kv_for_gqa(k, v, query_heads, head_dim):
+         v = v.repeat_interleave(n_rep, dim=head_dim)
+     return k, v
+ 
++# Maximum attention-score elements per query chunk on RDNA1/RDNA2, whose SDPA
++# has no memory-efficient backend and would otherwise materialize the full
++# score matrix.  64M elements = 128 MiB of fp16 scores per chunk; larger
++# chunks pushed MiniMax H3 Q3_K_XL at 640x384 into shared GPU memory.
++_RDNA2_SDPA_SCORE_BUDGET = 2 ** 26
++
++
++def _rdna2_chunked_sdpa(q, k, v, args, kwargs):
++    """Run large unmasked SDPA calls on RDNA1/RDNA2 in bounded query chunks.
++
++    Returns None when the call is not eligible so the caller falls through
++    to the regular SDPA dispatch; the chunked path is math-equivalent (fp16
++    matmul + softmax, ~2e-4 measured deviation from SDPA).
++    """
++    if (args or kwargs.get("attn_mask") is not None or kwargs.get("is_causal", False)
++            or kwargs.get("enable_gqa", False) or kwargs.get("dropout_p", 0.0) != 0.0):
++        return None
++    if q.ndim != 4 or not _is_rdna1_or_rdna2(q):
++        return None
++    if q.shape[0] * q.shape[1] * q.shape[2] * k.shape[-2] <= _RDNA2_SDPA_SCORE_BUDGET:
++        return None
++    scale = kwargs.get("scale")
++    batch, heads, n_q, _ = q.shape
++    chunk = max(1, _RDNA2_SDPA_SCORE_BUDGET // (batch * heads * k.shape[-2]))
++    kt = k.transpose(-1, -2) * (q.shape[-1] ** -0.5 if scale is None else scale)
++    return torch.cat(
++        [(q[:, :, i:i + chunk] @ kt).softmax(dim=-1) @ v for i in range(0, n_q, chunk)],
++        dim=2,
++    )
++
++
+ def scaled_dot_product_attention(q, k, v, *args, **kwargs):
++    out = _rdna2_chunked_sdpa(q, k, v, args, kwargs)
++    if out is not None:
++        return out
+     attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
+     if kwargs.get("enable_gqa", False) and attn_mask is not None:
+         k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
+@@ -138,6 +172,9 @@ try:
+                     SDPA_CONTIGUOUS_KV_L2_SIZE = props.L2_cache_size
+ 
+             def scaled_dot_product_attention(q, k, v, *args, **kwargs):
++                out = _rdna2_chunked_sdpa(q, k, v, args, kwargs)
++                if out is not None:
++                    return out
+                 if q.nelement() < 1024 * 128:  # arbitrary number, for small inputs cudnn attention seems slower
+                     return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
+                 attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
+-- 
+2.47.3
+

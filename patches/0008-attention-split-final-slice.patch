@@ -1,0 +1,42 @@
+From 85bd531d65a4497ecdcab2bc391711ce703d9825 Mon Sep 17 00:00:00 2001
+From: unixyo <247697626+unixyo@users.noreply.github.com>
+Date: Fri, 30 Oct 2026 16:06:59 +0900
+Subject: [PATCH 08/11] attention: allow a shorter final attention_split slice
+
+attention_split sized its slices as tokens // steps and fell back to
+the full token count whenever that division was not exact.  That
+allocates the entire score matrix in one piece and defeats the OOM
+retry loop that follows it: on RDNA2, which has no memory-efficient
+SDPA backend, a MiniMax H3 first sampling step with a non-divisible
+token count tried to allocate a 13.9 GiB score tensor and failed.
+
+Use a ceil-division slice instead, so every retry keeps its bounded
+slice and only the final one is shorter.
+
+Adopted from unixyo/rdna2-gfx1030-imagegen-recipes
+(minimax-h3/patches/comfyui-v0.37.2-attention-split-nondivisible.patch,
+measured on an RX 6900 XT); the full-width fallback is still present
+in upstream v0.49.2, so this is not gated on the GPU family.
+---
+ comfy/ldm/modules/attention.py | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/comfy/ldm/modules/attention.py b/comfy/ldm/modules/attention.py
+index 6c90212a..36ac8c42 100644
+--- a/comfy/ldm/modules/attention.py
++++ b/comfy/ldm/modules/attention.py
+@@ -536,7 +536,10 @@ def attention_split(q, k, v, heads, mask=None, attn_precision=None, skip_reshape
+     cleared_cache = False
+     while True:
+         try:
+-            slice_size = q.shape[1] // steps if (q.shape[1] % steps) == 0 else q.shape[1]
++            # Allow a shorter final slice when the token count does not divide evenly.
++            # Falling back to a full slice here defeats the OOM retry below and
++            # allocates the whole score matrix in one piece.
++            slice_size = max(1, (q.shape[1] + steps - 1) // steps)
+             for i in range(0, q.shape[1], slice_size):
+                 end = i + slice_size
+                 if upcast:
+-- 
+2.47.3
+

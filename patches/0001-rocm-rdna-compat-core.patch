@@ -1,7 +1,7 @@
-From 68b15203e6a5f647b64267d9b3324ca4b08b9919 Mon Sep 17 00:00:00 2001
+From c4d42b5d8bfbc1d3f00ea126b827eb90556f94d0 Mon Sep 17 00:00:00 2001
 From: patientx <patient.x@gmail.com>
 Date: Tue, 25 Aug 2026 01:46:11 +0300
-Subject: [PATCH 1/8] core: carry the comfyui-rocm RDNA1/RDNA2 compatibility
+Subject: [PATCH 01/11] core: carry the comfyui-rocm RDNA1/RDNA2 compatibility
  layer
 
 Four upstream-file changes inherited from the AMD/ROCm Windows fork

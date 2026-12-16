@@ -1,7 +1,7 @@
-From 254ff04d7b5f520b7b92061f501fd8bb160037a0 Mon Sep 17 00:00:00 2001
+From f78a1f52a96fde6488d31540e03d1545891745ac Mon Sep 17 00:00:00 2001
 From: rm-netsu <netsu.code@gmail.com>
 Date: Wed, 26 Aug 2026 00:32:53 +0300
-Subject: [PATCH 7/8] r13: durable prompt queue journal across restarts
+Subject: [PATCH 07/11] r13: durable prompt queue journal across restarts
 
 r12 recycles the process after every prompt, which previously
 dropped pending prompts and visible history.  r13 adds an atomic

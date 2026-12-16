@@ -1,7 +1,7 @@
-From 8ccc01a7269e5f1561e36da82729df4fb3792f2f Mon Sep 17 00:00:00 2001
+From 7ea7d4d5883e88d147394a60cafab7837a1c0158 Mon Sep 17 00:00:00 2001
 From: rm-netsu <netsu.code@gmail.com>
-Date: Wed, 16 Dec 2026 12:00:00 +0300
-Subject: [PATCH 8/8] meta: fork README and local install ignore rules
+Date: Thu, 17 Dec 2026 12:00:00 +0300
+Subject: [PATCH 11/11] meta: fork README and local install ignore rules
 
 Replace the upstream README with the rx6700xt-h3 profile landing
 document (hardware requirements, installer, diagnostics, launch modes,
@@ -10,17 +10,18 @@ the profile's local install state in git: python_env/, triton-cache/,
 tunableop-cache/, the installer download directory, the install
 marker, and the diagnostic report.
 
-Updated for the v0.49.1 base: the document now describes the upstream
-pin, the adopted RDNA2 optimizations, the comfy-kitchen fork wheel,
-and drops references to the Bernini/SCAIL video-edit packs that this
-profile never shipped.
+Updated for the v0.49.2 base: the patch table now includes the three
+optimizations adopted from the community RDNA2 fork survey (the
+attention_split final-slice fix, the MIOpen-less convolution
+decomposition, and the chunked-SDPA score budget), and the document
+links the survey record kept in the layer repository.
 
 Original monorepo commits: e21c6e0, ffa786a, 6cc7527, a17b801
 (rm-netsu).
 ---
- .gitignore |   7 ++
- README.md  | 354 ++++++++++++++++++++++++++++++++++++-----------------
- 2 files changed, 251 insertions(+), 110 deletions(-)
+ .gitignore |   7 +
+ README.md  | 376 +++++++++++++++++++++++++++++++++++++----------------
+ 2 files changed, 273 insertions(+), 110 deletions(-)
 
 diff --git a/.gitignore b/.gitignore
 index 7af67dde..f3a1356b 100644
@@ -38,10 +39,10 @@ index 7af67dde..f3a1356b 100644
 +/.kitchen_rdna2_asset
 +/rx6700xt-h3-diagnostic.json
 diff --git a/README.md b/README.md
-index 2de691bd..691b02e2 100644
+index 2de691bd..f7799db1 100644
 --- a/README.md
 +++ b/README.md
-@@ -1,134 +1,268 @@
+@@ -1,134 +1,290 @@
 -<div align="center">
 -
 -# ComfyUI
@@ -100,7 +101,7 @@ index 2de691bd..691b02e2 100644
 +
 +This project builds directly on upstream
 +[`comfyanonymous/ComfyUI`](https://github.com/comfyanonymous/ComfyUI)
-+(pinned at the v0.49.1 release) and carries the AMD/ROCm Windows layer of
++(pinned at the v0.49.2 release) and carries the AMD/ROCm Windows layer of
 +[`patientx-cfz/comfyui-rocm`](https://github.com/patientx-cfz/comfyui-rocm)
 +plus the profile's own RDNA2 optimizations as a reviewable patch series. It
 +adds a reproducible MiniMax H3 profile, pinned ROCm packages, verified model
@@ -121,6 +122,14 @@ index 2de691bd..691b02e2 100644
 +  `patientx/comfy-kitchen` fork's native HIP INT8 backend installed alongside it.
 +- Contiguous sub-quadratic attention operands on RDNA2-and-older AMD GPUs;
 +  the slow key-side GEMM path in sub-quadratic attention is up to 10x faster.
++- Per-tap 2D decomposition of stride-1 `Conv3d`/`Conv1d` on RDNA1/RDNA2, where
++  MIOpen ships no CK convolution kernels: 3-6x faster video-VAE convolution
++  and 40x faster dilated audio-VAE convolution, without long-kernel TDR risk.
++- Chunked SDPA fallback for very large unmasked attention scores on
++  RDNA1/RDNA2, so VAE and vision-token attention no longer spills multi-GiB
++  score matrices into shared GPU memory.
++- Corrected `attention_split` slicing for token counts that do not divide
++  evenly, preventing a first-step out-of-memory on large MiniMax H3 prompts.
 +- DynamicVRAM weight streaming (enabled upstream on ROCm 7.14 and newer)
 +  combined with the profile's bounded pinned-memory cap.
 +- Fused packed-INT4-to-INT8 decoding with reduced temporary memory use.
@@ -254,7 +263,7 @@ index 2de691bd..691b02e2 100644
 +## Upstream and local patches
  
 -## References
-+This tree is upstream ComfyUI (v0.49.1) plus a small, ordered patch series, so
++This tree is upstream ComfyUI (v0.49.2) plus a small, ordered patch series, so
 +`git log` always shows exactly what differs from upstream and why:
  
 -| Resource | Link |
@@ -283,7 +292,10 @@ index 2de691bd..691b02e2 100644
 +| `0005-r11-post-prompt-cleanup` | `--free-memory-after-prompt` and the ordered DynamicVRAM/AIMDO cleanup. |
 +| `0006-r12-supervised-process-recycle` | `--restart-process-after-prompt`: exit with the private restart status 75 after each prompt. |
 +| `0007-r13-durable-queue` | `--queue-state-file`: atomic queue journal that survives supervised restarts. |
-+| `0008-fork-readme-and-ignore-rules` | This landing document and local install-state ignore rules. |
++| `0008-attention-split-final-slice` | Allow a shorter final `attention_split` slice when tokens do not divide evenly; the full-width fallback defeated the OOM retry and allocated the whole score matrix (13.9 GiB on a MiniMax H3 first step). |
++| `0009-rdna2-conv-decomposition` | Per-tap `Conv3d` -> `Conv2d` and `Conv1d` -> matmul decomposition on RDNA1/RDNA2 AMD GPUs, where MIOpen has no CK convolution kernels. |
++| `0010-rdna2-chunked-sdpa` | Query-chunked math fallback for SDPA calls whose score matrix exceeds 64M elements on RDNA1/RDNA2, keeping large unmasked attention inside VRAM. |
++| `0011-fork-readme-and-ignore-rules` | This landing document and local install-state ignore rules. |
 +
 +## Updating an existing installation
 +
@@ -386,6 +398,11 @@ index 2de691bd..691b02e2 100644
 +GPU kernel validation must be performed on Windows with the target Radeon card
 +using `diagnose-rx6700xt-h3.bat -Full`.
 +
++The survey of community ROCm/RDNA2 forks that produced patches 0008-0010,
++including every repository examined and the adopt/reject reasoning, is kept
++in [`docs/rocm-fork-research.md`](docs/rocm-fork-research.md) in the layer
++repository.
++
 +## Known limitations
 +
 +- The Windows `gfx1031` ROCm stack is under active development.
@@ -410,6 +427,12 @@ index 2de691bd..691b02e2 100644
 +- [Comfy Kitchen](https://github.com/Comfy-Org/comfy-kitchen)
 +- [patientx/comfy-kitchen (RDNA2 fork)](https://github.com/patientx/comfy-kitchen)
 +- [ComfyUI-INT8-Fast-ROCM](https://github.com/patientx/ComfyUI-INT8-Fast-ROCM)
++- [rx6800-comfyui](https://github.com/vallicgrr/rx6800-comfyui) (donor of the
++  convolution decomposition and chunked-SDPA patches)
++- [rdna2-gfx1030-imagegen-recipes](https://github.com/unixyo/rdna2-gfx1030-imagegen-recipes)
++  (donor of the `attention_split` final-slice fix)
++- [minimax-h3-rdna4](https://github.com/0c33/minimax-h3-rdna4) (source of the
++  `HSA_TOOLS_DISABLE_REGISTER` runtime recommendation)
 +- [AMD TheRock](https://github.com/ROCm/TheRock)
 +- [Comfy Org MiniMax H3 models](https://huggingface.co/Comfy-Org/MiniMax-H3)
 +- [W4A8/INT4 MiniMax H3 quantization](https://huggingface.co/Winnougan/MiniMax-H3-INT4_Convrot_ComfyUI)
